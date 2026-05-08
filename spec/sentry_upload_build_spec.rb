@@ -18,6 +18,9 @@ describe Fastlane do
 
       before do
         Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::DSYM_OUTPUT_PATH] = nil
+        # Avoid hitting the real Sentry API in tests; specs that exercise itms URL building
+        # call the pure helper directly.
+        allow(Fastlane::Actions::SentryUploadBuildAction).to receive(:fetch_itms_url).and_return(nil)
       end
 
       it "fails when xcarchive path does not exist" do
@@ -62,10 +65,12 @@ describe Fastlane do
           allow(File).to receive(:exist?).with(mock_path).and_return(true)
           allow(File).to receive(:extname).with(mock_path).and_return('.xcarchive')
           allow(Fastlane::Helper::SentryConfig).to receive(:parse_api_params).and_return(true)
+          allow(Fastlane::Actions::SentryUploadBuildAction).to receive(:fetch_itms_url).and_return(nil)
           Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SENTRY_BUILD_INSTALL_URL] = nil
+          Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SENTRY_BUILD_ITMS_URL] = nil
         end
 
-        it "sets SENTRY_BUILD_INSTALL_URL lane context and returns the install URL" do
+        it "sets SENTRY_BUILD_INSTALL_URL lane context and returns the install URL in the result hash" do
           allow(Fastlane::Helper::SentryHelper).to receive(:call_sentry_cli).and_return(cli_output)
 
           result = described_class.new.parse("lane :test do
@@ -77,7 +82,7 @@ describe Fastlane do
           end").runner.execute(:test)
 
           expected_url = "https://test-org.sentry.io/preprod/install/12345/"
-          expect(result).to eq(expected_url)
+          expect(result).to eq({ install_url: expected_url, itms_url: nil })
           expect(Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SENTRY_BUILD_INSTALL_URL]).to eq(expected_url)
         end
 
@@ -92,8 +97,36 @@ describe Fastlane do
               xcarchive_path: '#{mock_path}')
           end").runner.execute(:test)
 
-          expect(result).to be_nil
+          expect(result).to eq({ install_url: nil, itms_url: nil })
           expect(Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SENTRY_BUILD_INSTALL_URL]).to be_nil
+        end
+      end
+
+      describe "itms URL building" do
+        it "url-encodes the plist URL inside an itms-services manifest URL" do
+          itms = Fastlane::Actions::SentryUploadBuildAction.build_itms_url(
+            'https://sentry.io',
+            'revenuecat',
+            'ios-mobile-app',
+            '59MPiMQHr-eeHIF6'
+          )
+
+          expect(itms).to eq(
+            "itms-services://?action=download-manifest&url=" \
+            "https%3A%2F%2Fsentry.io%2Fapi%2F0%2Fprojects%2Frevenuecat%2Fios-mobile-app%2F" \
+            "files%2Finstallablepreprodartifact%2F59MPiMQHr-eeHIF6%2F%3Fresponse_format%3Dplist"
+          )
+        end
+
+        it "preserves a custom Sentry base URL (self-hosted)" do
+          itms = Fastlane::Actions::SentryUploadBuildAction.build_itms_url(
+            'https://sentry.example.com',
+            'org',
+            'proj',
+            'abc123'
+          )
+
+          expect(itms).to start_with("itms-services://?action=download-manifest&url=https%3A%2F%2Fsentry.example.com%2F")
         end
       end
 

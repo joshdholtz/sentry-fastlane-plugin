@@ -1,9 +1,12 @@
 require 'uri'
+require 'net/http'
+require 'json'
 
 module Fastlane
   module Actions
     module SharedValues
       SENTRY_BUILD_INSTALL_URL = :SENTRY_BUILD_INSTALL_URL
+      SENTRY_BUILD_ITMS_URL = :SENTRY_BUILD_ITMS_URL
     end
 
     class SentryUploadBuildAction < Action
@@ -60,10 +63,16 @@ module Fastlane
           UI.success("Sentry build install URL: #{install_url}")
         end
 
+        itms_url = fetch_itms_url(params)
+        if itms_url
+          Actions.lane_context[SharedValues::SENTRY_BUILD_ITMS_URL] = itms_url
+          UI.success("Sentry build itms-services URL: #{itms_url}")
+        end
+
         # Upload dSYMs for iOS builds when dsym_path is provided or DSYM_OUTPUT_PATH is set
         upload_dsym_if_requested(params, build_type)
 
-        install_url
+        { install_url: install_url, itms_url: itms_url }
       end
 
       # The sentry-cli `build upload` command prints the artifact URL on success in the form:
@@ -79,6 +88,55 @@ module Fastlane
         "https://#{host}/preprod/install/#{match[1]}/"
       rescue URI::InvalidURIError
         nil
+      end
+
+      # Look up the most-recently-uploaded installable preprod artifact for the project
+      # and wrap its plist URL in the itms-services:// scheme that iOS uses to trigger
+      # the install dialog directly (this is what Sentry's own QR code points at).
+      # Returns nil and logs a warning if the API call fails or the response is unexpected.
+      def self.fetch_itms_url(params)
+        org = params[:org_slug]
+        project = params[:project_slug]
+        auth_token = params[:auth_token] || ENV.fetch('SENTRY_AUTH_TOKEN', nil)
+        base_url = (params[:url] || ENV['SENTRY_URL'] || 'https://sentry.io').sub(%r{/+\z}, '')
+
+        if org.to_s.empty? || project.to_s.empty? || auth_token.to_s.empty?
+          UI.verbose("Skipping itms-services URL lookup: missing org_slug, project_slug, or auth_token")
+          return nil
+        end
+
+        list_uri = URI("#{base_url}/api/0/projects/#{org}/#{project}/files/installablepreprodartifact/?per_page=1")
+        request = Net::HTTP::Get.new(list_uri)
+        request['Authorization'] = "Bearer #{auth_token}"
+        request['Accept'] = 'application/json'
+
+        response = Net::HTTP.start(list_uri.hostname, list_uri.port, use_ssl: list_uri.scheme == 'https') do |http|
+          http.request(request)
+        end
+
+        unless response.kind_of?(Net::HTTPSuccess)
+          UI.important("Could not fetch itms-services URL from Sentry (HTTP #{response.code}). SENTRY_BUILD_ITMS_URL will not be set.")
+          return nil
+        end
+
+        artifacts = JSON.parse(response.body)
+        artifact = artifacts.kind_of?(Array) ? artifacts.first : nil
+        artifact_id = artifact && (artifact['id'] || artifact['uuid'])
+
+        unless artifact_id
+          UI.important("Sentry returned no installable preprod artifact id; SENTRY_BUILD_ITMS_URL will not be set.")
+          return nil
+        end
+
+        build_itms_url(base_url, org, project, artifact_id)
+      rescue StandardError => e
+        UI.important("Could not build itms-services URL: #{e.class}: #{e.message}")
+        nil
+      end
+
+      def self.build_itms_url(base_url, org, project, artifact_id)
+        plist_url = "#{base_url}/api/0/projects/#{org}/#{project}/files/installablepreprodartifact/#{artifact_id}/?response_format=plist"
+        "itms-services://?action=download-manifest&url=#{URI.encode_www_form_component(plist_url)}"
       end
 
       #####################################################
@@ -166,12 +224,13 @@ module Fastlane
       end
 
       def self.return_value
-        "The install URL of the uploaded build, if one could be parsed from sentry-cli output (e.g. https://<org>.sentry.io/preprod/install/<id>/). Returns nil otherwise."
+        "A hash with :install_url (e.g. https://<org>.sentry.io/preprod/install/<id>/) and :itms_url (an itms-services:// URL suitable for iOS install QR codes). Either value may be nil if it could not be determined."
       end
 
       def self.output
         [
-          ['SENTRY_BUILD_INSTALL_URL', 'The install URL of the uploaded build on Sentry preprod, if available']
+          ['SENTRY_BUILD_INSTALL_URL', 'The install URL of the uploaded build on Sentry preprod, if available'],
+          ['SENTRY_BUILD_ITMS_URL', 'An itms-services:// URL that triggers the iOS install dialog directly when scanned, if available']
         ]
       end
 

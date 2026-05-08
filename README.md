@@ -121,17 +121,24 @@ sentry_upload_build(
 
 Path parameters default to SharedValues when not explicitly passed: `XCODEBUILD_ARCHIVE` (xcarchive), `IPA_OUTPUT_PATH` (ipa), `GRADLE_APK_OUTPUT_PATH` (apk), `GRADLE_AAB_OUTPUT_PATH` (aab). Explicit parameters always take precedence.
 
-After a successful upload, the action returns the install URL of the uploaded build (e.g. `https://<org>.sentry.io/preprod/install/<id>/`) and also exposes it via `lane_context[SharedValues::SENTRY_BUILD_INSTALL_URL]`. Returns `nil` if no install URL could be parsed from sentry-cli output.
+After a successful upload, the action returns a hash and sets two SharedValues:
+
+- `SENTRY_BUILD_INSTALL_URL` — the human-facing install page URL parsed from sentry-cli output (e.g. `https://<org>.sentry.io/preprod/install/<id>/`).
+- `SENTRY_BUILD_ITMS_URL` — an `itms-services://` manifest URL that triggers the iOS install dialog directly when scanned as a QR code (this is what Sentry's own QR code points at). Built by looking up the latest `installablepreprodartifact` for the project via the Sentry API. Skipped silently if the API call fails (e.g. token lacks scope) — the install URL above still works.
 
 ```ruby
-install_url = sentry_upload_build(
+result = sentry_upload_build(
   auth_token: '...',
   org_slug: '...',
   project_slug: '...',
   ipa_path: lane_context[SharedValues::IPA_OUTPUT_PATH]
 )
-# or read it later in the lane:
+result[:install_url] # https://<org>.sentry.io/preprod/install/<id>/
+result[:itms_url]    # itms-services://?action=download-manifest&url=...
+
+# or read either later in the lane:
 lane_context[SharedValues::SENTRY_BUILD_INSTALL_URL]
+lane_context[SharedValues::SENTRY_BUILD_ITMS_URL]
 ```
 
 This action is supported on iOS and Android platforms.
