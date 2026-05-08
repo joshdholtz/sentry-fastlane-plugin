@@ -121,6 +121,19 @@ sentry_upload_build(
 
 Path parameters default to SharedValues when not explicitly passed: `XCODEBUILD_ARCHIVE` (xcarchive), `IPA_OUTPUT_PATH` (ipa), `GRADLE_APK_OUTPUT_PATH` (apk), `GRADLE_AAB_OUTPUT_PATH` (aab). Explicit parameters always take precedence.
 
+After a successful upload, the action returns the install URL of the uploaded build (e.g. `https://<org>.sentry.io/preprod/install/<id>/`) and also exposes it via `lane_context[SharedValues::SENTRY_BUILD_INSTALL_URL]`. Returns `nil` if no install URL could be parsed from sentry-cli output.
+
+```ruby
+install_url = sentry_upload_build(
+  auth_token: '...',
+  org_slug: '...',
+  project_slug: '...',
+  ipa_path: lane_context[SharedValues::IPA_OUTPUT_PATH]
+)
+# or read it later in the lane:
+lane_context[SharedValues::SENTRY_BUILD_INSTALL_URL]
+```
+
 This action is supported on iOS and Android platforms.
 
 ### Creating & Finalizing Releases

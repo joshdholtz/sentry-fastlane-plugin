@@ -52,6 +52,51 @@ describe Fastlane do
         end.to raise_error("Path '#{invalid_archive_path}' is not an xcarchive")
       end
 
+      describe "install URL extraction" do
+        let(:mock_path) { './assets/Test.xcarchive' }
+        let(:cli_output) do
+          "Successfully uploaded 1 file to Sentry  - /tmp/Test.xcarchive (https://test-org.sentry.io/preprod/size/12345)"
+        end
+
+        before do
+          allow(File).to receive(:exist?).with(mock_path).and_return(true)
+          allow(File).to receive(:extname).with(mock_path).and_return('.xcarchive')
+          allow(Fastlane::Helper::SentryConfig).to receive(:parse_api_params).and_return(true)
+          Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SENTRY_BUILD_INSTALL_URL] = nil
+        end
+
+        it "sets SENTRY_BUILD_INSTALL_URL lane context and returns the install URL" do
+          allow(Fastlane::Helper::SentryHelper).to receive(:call_sentry_cli).and_return(cli_output)
+
+          result = described_class.new.parse("lane :test do
+            sentry_upload_build(
+              auth_token: 'test-token',
+              org_slug: 'test-org',
+              project_slug: 'test-project',
+              xcarchive_path: '#{mock_path}')
+          end").runner.execute(:test)
+
+          expected_url = "https://test-org.sentry.io/preprod/install/12345/"
+          expect(result).to eq(expected_url)
+          expect(Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SENTRY_BUILD_INSTALL_URL]).to eq(expected_url)
+        end
+
+        it "leaves install URL nil when sentry-cli output has no preprod URL" do
+          allow(Fastlane::Helper::SentryHelper).to receive(:call_sentry_cli).and_return("nothing useful here")
+
+          result = described_class.new.parse("lane :test do
+            sentry_upload_build(
+              auth_token: 'test-token',
+              org_slug: 'test-org',
+              project_slug: 'test-project',
+              xcarchive_path: '#{mock_path}')
+          end").runner.execute(:test)
+
+          expect(result).to be_nil
+          expect(Fastlane::Actions.lane_context[Fastlane::Actions::SharedValues::SENTRY_BUILD_INSTALL_URL]).to be_nil
+        end
+      end
+
       it "calls sentry-cli with basic parameters" do
         # Mock the file to have .xcarchive extension
         mock_path = './assets/Test.xcarchive'

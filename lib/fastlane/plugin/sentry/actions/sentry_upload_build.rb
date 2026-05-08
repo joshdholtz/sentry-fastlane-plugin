@@ -1,5 +1,11 @@
+require 'uri'
+
 module Fastlane
   module Actions
+    module SharedValues
+      SENTRY_BUILD_INSTALL_URL = :SENTRY_BUILD_INSTALL_URL
+    end
+
     class SentryUploadBuildAction < Action
       def self.run(params)
         Helper::SentryConfig.parse_api_params(params)
@@ -45,11 +51,34 @@ module Fastlane
           end
         end
 
-        Helper::SentryHelper.call_sentry_cli(params, command)
+        output = Helper::SentryHelper.call_sentry_cli(params, command)
         UI.success("Successfully uploaded build file: #{build_path}")
+
+        install_url = extract_install_url(output)
+        if install_url
+          Actions.lane_context[SharedValues::SENTRY_BUILD_INSTALL_URL] = install_url
+          UI.success("Sentry build install URL: #{install_url}")
+        end
 
         # Upload dSYMs for iOS builds when dsym_path is provided or DSYM_OUTPUT_PATH is set
         upload_dsym_if_requested(params, build_type)
+
+        install_url
+      end
+
+      # The sentry-cli `build upload` command prints the artifact URL on success in the form:
+      #   - <path> (https://<host>/preprod/size/<id>)
+      # The end-user-installable URL lives at /preprod/install/<id>/ on the same host.
+      def self.extract_install_url(output)
+        return nil unless output.kind_of?(String) && !output.empty?
+
+        match = output.match(%r{https://[^\s)]+/preprod/size/(\d+)})
+        return nil unless match
+
+        host = URI.parse(match[0]).host
+        "https://#{host}/preprod/install/#{match[1]}/"
+      rescue URI::InvalidURIError
+        nil
       end
 
       #####################################################
@@ -137,7 +166,13 @@ module Fastlane
       end
 
       def self.return_value
-        nil
+        "The install URL of the uploaded build, if one could be parsed from sentry-cli output (e.g. https://<org>.sentry.io/preprod/install/<id>/). Returns nil otherwise."
+      end
+
+      def self.output
+        [
+          ['SENTRY_BUILD_INSTALL_URL', 'The install URL of the uploaded build on Sentry preprod, if available']
+        ]
       end
 
       def self.authors
